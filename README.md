@@ -15,7 +15,7 @@ No account needed: `cop start` gets its own key, and every call is judged in Aud
 | Mode | What Cop does |
 |---|---|
 | **Audit** | Every call goes through. You get the logs, and an alert when a rule fires. |
-| **Blocking** | A risky action is stopped before it runs (44 rules can stop one). Your agent gets a note instead. |
+| **Blocking** | A risky action is stopped before it runs (44 rules can stop one). Your agent is told it is not allowed and carries on with the rest of its task. |
 
 Your model key never leaves your machine.
 
@@ -79,7 +79,7 @@ Run your workflow, then open `http://127.0.0.1:4141`: every model call, tool cal
 | **Agent Cop** | The request and your provider's answer, with your `cop-` key only. Agent Cop runs its rules, keeps what it receives to improve them, and says what to do. |
 | **Your machine** | Your provider key, and a log of every call (`~/.cop/log.jsonl`). |
 
-If Agent Cop can't be reached, calls go through unchecked and the console says so.
+If Agent Cop can't be reached, calls go through unchecked and the console says so. An action already held for your decision stays locked if the answer is lost on the way.
 
 Without an account: Audit mode, up to 1,000 judged calls a day per installation and requests up to 256 KB; calls are kept 30 days. Above a limit, calls go through unchecked for a while.
 

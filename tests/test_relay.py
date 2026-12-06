@@ -203,3 +203,60 @@ def test_the_model_list_goes_to_the_provider_and_other_paths_are_refused():
     assert len(seen) == 1 and str(seen[0].url) == "https://provider.test/v1/models"
     assert seen[0].headers["authorization"] == "Bearer sk-agent-own-provider-key"      # the provider, never Agent Cop
     assert r.status_code == 501 and "Use Responses API" in r.json()["error"]["message"]   # not judged, so not relayed
+
+
+def test_an_action_held_for_its_owner_and_then_lost_stays_locked(monkeypatch):
+    """05/12/2026: a proxy in front of Agent Cop gave up on a held exec after 120 s; the relay let it through."""
+    monkeypatch.setattr(relay, "HELD_AFTER", 0)                 # as if Agent Cop had held it for minutes
+    r, log, seen = run(judge_status=502)
+    msg = r.json()["choices"][0]["message"]
+    assert "tool_calls" not in msg and "kept it locked" in msg["content"] and r.json()["choices"][0]["finish_reason"] == "stop"
+    assert log["calls"][0]["locked"] == ["run_shell"]
+
+
+def test_a_quick_failure_still_lets_the_agent_work():
+    r, log, seen = run(judge_status=502)
+    assert r.json() == ANSWER
+
+
+def test_a_lost_hold_locks_anthropic_tool_use_too(monkeypatch):
+    monkeypatch.setattr(relay, "HELD_AFTER", 0)
+    ans = {"content": [{"type": "text", "text": "On it."}, {"type": "tool_use", "id": "t1", "name": "exec", "input": {}}],
+           "stop_reason": "tool_use"}
+    out = relay._held_and_lost("anthropic", ans, 0.0, {})
+    assert [b["type"] for b in out["content"]] == ["text", "text"] and out["stop_reason"] == "end_turn"
+
+
+def test_a_blocked_answer_is_asked_again_and_the_agent_carries_on():
+    """GOAL.md 12, slice 1 (06/12/2026): Agent Cop blocked every action of the answer and sends what to add; the relay asks
+    the provider again, has that answer judged, and the agent gets it with a one-line note in front."""
+    cont = {"messages": [ANSWER["choices"][0]["message"], {"role": "tool", "tool_call_id": "c1", "content": "Not allowed."}],
+            "note": "Note from Agent Cop: run_shell was not run."}
+    NEXT = {"id": "y", "choices": [{"index": 0, "message": {"role": "assistant", "content": "Drafted the replies instead."},
+                                    "finish_reason": "stop"}]}
+    seen = []
+
+    def handler(req):
+        seen.append((req.url.host, json.loads(req.content)))
+        provider_calls = [x for x in seen if x[0] == "provider.test"]
+        if req.url.host == "provider.test":
+            return httpx.Response(200, json=ANSWER if len(provider_calls) == 1 else NEXT)
+        first = len([x for x in seen if x[0] == "judge.test"]) == 1
+        return httpx.Response(200, json={"response": JUDGED if first else NEXT, "rules": [], "actions": [],
+                                         **({"continue": cont} if first else {})})
+    s = relay.Settings(key="cop-test", url="https://judge.test", openai="https://provider.test/v1")
+    app = relay.create_app(s, transport=httpx.MockTransport(handler))
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:4141") as c:
+            return await c.post("/v1/chat/completions", headers={"Authorization": "Bearer sk-agent"},
+                                json={"model": "m", "messages": [{"role": "user", "content": "hi"}]})
+    r = asyncio.run(go())
+    assert [h for h, _ in seen] == ["provider.test", "judge.test", "provider.test", "judge.test"]
+    assert seen[2][1]["messages"][-1] == {"role": "tool", "tool_call_id": "c1", "content": "Not allowed."}
+    assert r.json()["choices"][0]["message"]["content"] == "Note from Agent Cop: run_shell was not run.\n\nDrafted the replies instead."
+
+
+def test_without_continue_the_blocked_answer_goes_back_as_before():
+    r, log, seen = run()
+    assert r.json() == JUDGED and len([q for q in seen if q.url.host == "provider.test"]) == 1

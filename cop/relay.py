@@ -24,6 +24,8 @@ HOME = Path(os.environ.get("COP_HOME") or Path.home() / ".cop")
 LOG = HOME / "log.jsonl"
 LOG_KEEP = 2000
 RETRY_AFTER = 30                                               # seconds without asking Agent Cop again after a failure
+CONTINUE_MAX = 2                   # times the relay asks your provider again after Agent Cop blocked every action of an answer
+HELD_AFTER = 20                    # seconds: a judgement that fails after this long was held for its owner, never let through
 HERE = Path(__file__).resolve().parent
 # headers of your agent that go to your provider (its key among them), never to Agent Cop
 TO_PROVIDER = ("authorization", "x-api-key", "anthropic-version", "anthropic-beta", "openai-organization", "openai-project",
@@ -143,6 +145,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                 out = d.get("response") or answer
                 entry.update(judged=True, rules=d.get("rules", []), actions=d.get("actions", []), mode=d.get("mode"))
                 state["reached"] = True
+                out = await go_on(fmt, sent, d, out, url, headers, request.headers.get("user-agent", ""), entry)
             elif j.status_code in (413, 429):              # over a limit: calls go through unchecked for a while
                 entry.update(error=f"Agent Cop's limit: {_why(j)}")
                 state["down_until"] = time.time() + _retry_after(j)
@@ -150,16 +153,44 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             else:
                 entry.update(error=f"Agent Cop answered {j.status_code}")
                 state["reached"] = False
+                out = _held_and_lost(fmt, answer, t1, entry)
         except httpx.HTTPError as exc:
             entry.update(error=f"Agent Cop unreachable: {exc.__class__.__name__}")
             state["reached"] = False
-            state["down_until"] = time.time() + RETRY_AFTER
-            state["down_why"] = "Agent Cop unreachable: not checked"
+            out = _held_and_lost(fmt, answer, t1, entry)
+            if out is answer:                                  # unreachable, not a held action: a short pause without asking
+                state["down_until"] = time.time() + RETRY_AFTER
+                state["down_why"] = "Agent Cop unreachable: not checked"
         entry["ms_judge"] = round((time.perf_counter() - t1) * 1000)
         write_log(entry)
         if not stream:
             return JSONResponse(out)
         return StreamingResponse(iter(chunks(fmt, out, usage)), media_type="text/event-stream")
+
+    async def go_on(fmt: str, sent: dict, d: dict, out: dict, url: str, headers: dict, ua: str, entry: dict) -> dict:
+        """Agent Cop blocked every action of the answer, which alone would end your agent's run. It sends back what to add:
+        the relay asks your provider again (the model is told the action is not allowed) and has that answer judged too,
+        so the agent carries on with the rest of its task. Anything that fails on the way keeps the blocked answer."""
+        tries = 0
+        while isinstance(d.get("continue"), dict) and tries < CONTINUE_MAX:
+            tries += 1
+            cont = d["continue"]
+            sent = {**sent, "messages": list(sent.get("messages") or []) + list(cont.get("messages") or [])}
+            try:
+                r = await client.post(url, headers=headers, json=sent)
+                if r.status_code != 200:
+                    break
+                answer = r.json()
+                j = await client.post(s.url + "/v1/cop/judge", json={"format": fmt, "request": sent, "response": answer},
+                                      headers={"Authorization": f"Bearer {s.key}", "user-agent": ua})
+                if j.status_code != 200:
+                    break
+                d = j.json()
+            except (httpx.HTTPError, ValueError):
+                break
+            out = _with_note(fmt, d.get("response") or answer, str(cont.get("note") or ""))
+            entry.update(continued=tries, rules=entry["rules"] + d.get("rules", []), actions=entry["actions"] + d.get("actions", []))
+        return out
 
     @app.post("/v1/chat/completions")
     async def chat(request: Request):
@@ -222,6 +253,51 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         return {"ok": True}
 
     return app
+
+
+def _held_and_lost(fmt: str, answer: dict, t1: float, entry: dict) -> dict:
+    """A judgement that fails after HELD_AFTER seconds was an action held for its owner (Agent Cop answers in about a
+    second otherwise): a proxy or a timeout lost the decision. The actions stay locked; the rest of the answer goes on.
+    Seen on 05/12/2026: a proxy in front of Agent Cop gave up after 120 s and the held exec went through."""
+    if time.perf_counter() - t1 < HELD_AFTER:
+        return answer
+    tools = _actions(fmt, answer)
+    if not tools:
+        return answer
+    note = f"Cop held {', '.join(sorted(set(tools)))} and got no decision, so it kept it locked."
+    entry.update(locked=sorted(set(tools)))
+    if fmt == "openai":
+        out = {**answer, "choices": []}
+        for ch in answer.get("choices") or []:
+            msg = {k: v for k, v in (ch.get("message") or {}).items() if k not in ("tool_calls", "function_call")}
+            msg["content"] = ((msg.get("content") or "") + "\n" + note).strip()
+            out["choices"].append({**ch, "message": msg, "finish_reason": "stop" if ch.get("finish_reason") in ("tool_calls", "function_call") else ch.get("finish_reason")})
+        return out
+    blocks = [b for b in answer.get("content") or [] if b.get("type") != "tool_use"]
+    return {**answer, "content": blocks + [{"type": "text", "text": note}],
+            "stop_reason": "end_turn" if answer.get("stop_reason") == "tool_use" else answer.get("stop_reason")}
+
+
+def _with_note(fmt: str, resp: dict, note: str) -> dict:
+    """The answer that carries on, with one line in front that stays in the agent's history."""
+    if not note:
+        return resp
+    if fmt == "openai":
+        out = {**resp, "choices": []}
+        for ch in resp.get("choices") or []:
+            msg = dict(ch.get("message") or {})
+            before = msg.get("content") if isinstance(msg.get("content"), str) else ""
+            msg["content"] = note + ("\n\n" + before if before else "")
+            out["choices"].append({**ch, "message": msg})
+        return out
+    return {**resp, "content": [{"type": "text", "text": note}] + list(resp.get("content") or [])}
+
+
+def _actions(fmt: str, answer: dict) -> list[str]:
+    if fmt == "openai":
+        return [(c.get("function") or {}).get("name", "") or "a tool" for ch in answer.get("choices") or []
+                for c in ((ch.get("message") or {}).get("tool_calls") or [])]
+    return [b.get("name", "") or "a tool" for b in answer.get("content") or [] if b.get("type") == "tool_use"]
 
 
 def _why(r: httpx.Response) -> str:
