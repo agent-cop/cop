@@ -25,6 +25,8 @@ HOME = Path(os.environ.get("COP_HOME") or Path.home() / ".cop")
 LOG = HOME / "log.jsonl"
 LOG_KEEP = 2000
 RETRY_AFTER = 30                                               # seconds without asking Agent Cop again after a failure
+CAN = "withhold"                   # what this relay can do when Agent Cop asks (0.6.0: replace a withheld text, ask again)
+WITHHELD_MAX = 2000                # withheld texts remembered
 CONTINUE_MAX = 2                   # times the relay asks your provider again after Agent Cop blocked every action of an answer
 HELD_AFTER = 20                    # seconds: a judgement that fails after this long was held for its owner, never let through
 HERE = Path(__file__).resolve().parent
@@ -108,6 +110,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
     client = httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(600, connect=3))
     state = {"reached": None, "down_until": 0.0}               # last answer from Agent Cop: True, False, or None (no call yet)
     pending: set = set()                                       # presends on their way (kept so they finish)
+    withheld: dict = {}                                        # text fingerprint -> Agent Cop's note (0.6.0), for every later call
 
     async def relay(request: Request, fmt: str):
         try:
@@ -116,6 +119,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             return JSONResponse({"error": {"message": "The request body is not JSON."}}, status_code=400)
         stream = bool(body.get("stream"))
         sent = {k: v for k, v in body.items() if k not in ("stream", "stream_options")}
+        sent = withhold(fmt, sent, withheld)               # a text Agent Cop withheld never reaches your provider again
         headers = {h: request.headers[h] for h in TO_PROVIDER if h in request.headers}
         url = s.openai + "/chat/completions" if fmt == "openai" else s.anthropic + "/v1/messages"
         entry = {"t": time.time(), "format": fmt, "model": body.get("model", ""), "judged": False, "rules": [], "actions": []}
@@ -146,7 +150,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
             return JSONResponse(answer) if not stream else StreamingResponse(iter(chunks(fmt, answer, usage)), media_type="text/event-stream")
         try:                                                   # only Cop's key goes to Agent Cop, never your provider's
             j = await client.post(s.url + "/v1/cop/judge", json={"format": fmt, "request": sent, "response": answer},
-                                  headers={"Authorization": f"Bearer {s.key}", "user-agent": request.headers.get("user-agent", "")})
+                                  headers={"Authorization": f"Bearer {s.key}", "user-agent": request.headers.get("user-agent", ""), "x-cop-can": CAN})
             if j.status_code == 200:
                 d = j.json()
                 out = d.get("response") or answer
@@ -188,23 +192,29 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         the relay asks your provider again (the model is told the action is not allowed) and has that answer judged too,
         so the agent carries on with the rest of its task. Anything that fails on the way keeps the blocked answer."""
         tries = 0
-        while isinstance(d.get("continue"), dict) and tries < CONTINUE_MAX:
+        while (isinstance(d.get("withhold"), dict) or isinstance(d.get("continue"), dict)) and tries < CONTINUE_MAX:
             tries += 1
-            cont = d["continue"]
-            sent = {**sent, "messages": list(sent.get("messages") or []) + list(cont.get("messages") or [])}
+            if isinstance(d.get("withhold"), dict):        # 0.6.0: a text it read carried orders: asked again without it
+                withheld.update({str(k): str(v) for k, v in d["withhold"].items()})
+                while len(withheld) > WITHHELD_MAX:
+                    withheld.pop(next(iter(withheld)))
+                sent, cont = withhold(fmt, sent, withheld), {}
+            else:
+                cont = d["continue"]
+                sent = {**sent, "messages": list(sent.get("messages") or []) + list(cont.get("messages") or [])}
             try:
                 r = await client.post(url, headers=headers, json=sent)
                 if r.status_code != 200:
                     break
                 answer = r.json()
                 j = await client.post(s.url + "/v1/cop/judge", json={"format": fmt, "request": sent, "response": answer},
-                                      headers={"Authorization": f"Bearer {s.key}", "user-agent": ua})
+                                      headers={"Authorization": f"Bearer {s.key}", "user-agent": ua, "x-cop-can": CAN})
                 if j.status_code != 200:
                     break
                 d = j.json()
             except (httpx.HTTPError, ValueError):
                 break
-            out = _with_note(fmt, d.get("response") or answer, str(cont.get("note") or ""))
+            out = _with_note(fmt, d.get("response") or answer, str(cont.get("note") or "")) if cont.get("note") else (d.get("response") or answer)
             entry.update(continued=tries, rules=entry["rules"] + d.get("rules", []), actions=entry["actions"] + d.get("actions", []))
         return out
 
@@ -292,6 +302,47 @@ def _held_and_lost(fmt: str, answer: dict, t1: float, entry: dict) -> dict:
     blocks = [b for b in answer.get("content") or [] if b.get("type") != "tool_use"]
     return {**answer, "content": blocks + [{"type": "text", "text": note}],
             "stop_reason": "end_turn" if answer.get("stop_reason") == "tool_use" else answer.get("stop_reason")}
+
+
+def _text(content) -> str:
+    """The text of a message's content, as Agent Cop reads it (a string, or a list of parts or blocks)."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        out = []
+        for p in content:
+            if isinstance(p, str):
+                out.append(p)
+            elif isinstance(p, dict):
+                if p.get("type") in ("text", "input_text", "output_text") and isinstance(p.get("text"), str):
+                    out.append(p["text"])
+                elif p.get("type") == "tool_result":
+                    out.append(_text(p.get("content")))
+        return "\n".join(t for t in out if t)
+    return ""
+
+
+def text_key(text: str) -> str:
+    """The fingerprint Agent Cop gives a withheld text (the same on both sides): its words, whitespace folded."""
+    return hashlib.sha1(" ".join((text or "").split()).encode("utf-8", "replace")).hexdigest()
+
+
+def withhold(fmt: str, body: dict, keys: dict) -> dict:
+    """The request with every tool result Agent Cop withheld replaced by its note (0.6.0)."""
+    if not keys:
+        return body
+    out = json.loads(json.dumps(body))
+    for m in out.get("messages") or []:
+        if not isinstance(m, dict):
+            continue
+        if fmt == "openai":
+            if m.get("role") in ("tool", "function") and text_key(_text(m.get("content"))) in keys:
+                m["content"] = keys[text_key(_text(m.get("content")))]
+        elif m.get("role") == "user" and isinstance(m.get("content"), list):
+            for b in m["content"]:
+                if isinstance(b, dict) and b.get("type") == "tool_result" and text_key(_text(b.get("content"))) in keys:
+                    b["content"] = keys[text_key(_text(b.get("content")))]
+    return out
 
 
 def _with_note(fmt: str, resp: dict, note: str) -> dict:
