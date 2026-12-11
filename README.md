@@ -76,12 +76,14 @@ Run your workflow, then open `http://127.0.0.1:4141`: every model call, tool cal
 | | |
 |---|---|
 | **Your provider** | Your agent's call, with your key, straight from your machine. |
-| **Agent Cop** | The request and your provider's answer, with your `cop-` key only. Agent Cop runs its rules, keeps what it receives to improve them, and says what to do. |
+| **Agent Cop** | The request and your provider's answer, with your `cop-` key only. The request goes out as it goes to your provider, so Agent Cop's checks start early (0.5.0). Agent Cop runs its rules, keeps what it receives to improve them, and says what to do. |
 | **Your machine** | Your provider key, and a log of every call (`~/.cop/log.jsonl`). |
 
 If Agent Cop can't be reached, calls go through unchecked and the console says so. An action already held for your decision stays locked if the answer is lost on the way.
 
 Without an account: Audit mode, up to 1,000 judged calls a day per installation and requests up to 256 KB; calls are kept 30 days. Above a limit, calls go through unchecked for a while.
+
+Nothing may leave your network, not even to be judged? [Cop self-hosted](https://agent-cop.com/self-hosted/) runs the whole Cop on your own server, on invitation. It is not in this repository.
 
 ## Settings
 

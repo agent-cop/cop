@@ -1,6 +1,6 @@
 [project]
 name = "agent-cop"
-version = "0.4.8"
+version = "0.5.0"
 description = "Cop's relay: your agent's calls go straight to your model provider, with your key, and are judged by Agent Cop."
 readme = "README.md"
 license = "Apache-2.0"

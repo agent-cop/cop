@@ -16,10 +16,17 @@ ANSWER = {"id": "x", "choices": [{"index": 0, "message": {"role": "assistant", "
 JUDGED = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "Cop blocked run_shell."}, "finish_reason": "stop"}]}
 
 
+presends: list = []
+
+
 def run(judge_status=200, judge_down=False, stream=False, calls=1, include_usage=False):
     seen = []
+    presends.clear()
 
     def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/v1/cop/presend"):          # 0.5.0: Agent Cop starts reading, never in the way
+            presends.append(req)
+            return httpx.Response(202, json={"ok": True})
         seen.append(req)
         if req.url.host == "provider.test":
             return httpx.Response(200, json=ANSWER)
@@ -237,6 +244,8 @@ def test_a_blocked_answer_is_asked_again_and_the_agent_carries_on():
     seen = []
 
     def handler(req):
+        if req.url.path.endswith("/v1/cop/presend"):
+            return httpx.Response(202, json={"ok": True})
         seen.append((req.url.host, json.loads(req.content)))
         provider_calls = [x for x in seen if x[0] == "provider.test"]
         if req.url.host == "provider.test":
@@ -260,3 +269,12 @@ def test_a_blocked_answer_is_asked_again_and_the_agent_carries_on():
 def test_without_continue_the_blocked_answer_goes_back_as_before():
     r, log, seen = run()
     assert r.json() == JUDGED and len([q for q in seen if q.url.host == "provider.test"]) == 1
+
+
+def test_the_request_goes_to_agent_cop_first_with_cops_key_only():
+    """0.5.0: the request reaches Agent Cop's presend as it goes to the provider, so its checks start early. Cop's key only."""
+    r, log, seen = run()
+    assert len(presends) == 1 and presends[0].headers["authorization"] == "Bearer cop-test"
+    assert b"sk-agent-own-provider-key" not in presends[0].content and "sk-agent" not in str(presends[0].headers)
+    assert json.loads(presends[0].content)["request"]["messages"][0]["content"] == "hi"
+    assert r.json() == JUDGED

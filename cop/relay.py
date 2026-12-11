@@ -8,6 +8,7 @@ If Agent Cop can't be reached, your agent gets the provider's answer unchanged a
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
@@ -106,6 +107,7 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
     app = FastAPI(title="Cop", docs_url=None, redoc_url=None, openapi_url=None)
     client = httpx.AsyncClient(transport=transport, timeout=httpx.Timeout(600, connect=3))
     state = {"reached": None, "down_until": 0.0}               # last answer from Agent Cop: True, False, or None (no call yet)
+    pending: set = set()                                       # presends on their way (kept so they finish)
 
     async def relay(request: Request, fmt: str):
         try:
@@ -118,6 +120,11 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         url = s.openai + "/chat/completions" if fmt == "openai" else s.anthropic + "/v1/messages"
         entry = {"t": time.time(), "format": fmt, "model": body.get("model", ""), "judged": False, "rules": [], "actions": []}
         t0 = time.perf_counter()
+        # Agent Cop starts reading while your provider answers (0.5.0); not for an anonymous key, judged in Audit only
+        if time.time() >= state["down_until"] and not s.key.startswith("cop-anon-"):
+            task = asyncio.ensure_future(presend(fmt, sent, request.headers.get("user-agent", "")))
+            pending.add(task)
+            task.add_done_callback(pending.discard)
         try:
             r = await client.post(url, headers=headers, json=sent)
         except httpx.HTTPError as exc:
@@ -166,6 +173,15 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
         if not stream:
             return JSONResponse(out)
         return StreamingResponse(iter(chunks(fmt, out, usage)), media_type="text/event-stream")
+
+    async def presend(fmt: str, sent: dict, ua: str) -> None:
+        """The agent's request goes to Agent Cop at the same time as to your provider, with Cop's key only: its checks start
+        now, so judging the answer takes less time. Never in the way: a failure here changes nothing, the judge decides."""
+        try:
+            await client.post(s.url + "/v1/cop/presend", json={"format": fmt, "request": sent},
+                              headers={"Authorization": f"Bearer {s.key}", "user-agent": ua}, timeout=5)
+        except httpx.HTTPError:
+            pass
 
     async def go_on(fmt: str, sent: dict, d: dict, out: dict, url: str, headers: dict, ua: str, entry: dict) -> dict:
         """Agent Cop blocked every action of the answer, which alone would end your agent's run. It sends back what to add:

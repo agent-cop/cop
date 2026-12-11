@@ -10,5 +10,5 @@ def test_the_package_holds_no_rule_and_no_engine():
     code = "\n".join(p.read_text(encoding="utf-8") for p in PKG.glob("*.py"))
     assert "re.compile" not in code and "REGISTRY" not in code             # no pattern, no rule table
     imports = {l.split()[1].split(".")[0] for l in code.splitlines() if l.startswith(("import ", "from "))}
-    assert imports <= {"__future__", "argparse", "getpass", "threading", "webbrowser", "json", "os", "time", "uuid", "sys", "secrets", "hashlib", "shutil", "subprocess", "urllib",
+    assert imports <= {"__future__", "argparse", "asyncio", "getpass", "threading", "webbrowser", "json", "os", "time", "uuid", "sys", "secrets", "hashlib", "shutil", "subprocess", "urllib",
                        "pathlib", "httpx", "fastapi", "uvicorn", ""}, imports
