@@ -1,6 +1,8 @@
 # Cop
 
-**Cop secures your AI agent.** It sits between your agent and its model as a proxy, and [Agent Cop](https://agent-cop.com) checks every call against **138 rules**, mapped to MITRE ATLAS and the OWASP Top 10 for agentic applications:
+[![PyPI](https://img.shields.io/pypi/v/agent-cop-relay)](https://pypi.org/project/agent-cop-relay/) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+
+**Cop is an open-source proxy that checks every LLM call and tool call your AI agent makes for prompt injection, risky actions and data leaks.** It sits between your agent and its model provider, and [Agent Cop](https://agent-cop.com) judges each call against **138 rules**, mapped to MITRE ATLAS and the OWASP Top 10 for agentic applications:
 
 - prompt injection in what your agent reads (19 rules)
 - risky actions: shell, payments, deletions (24)
@@ -19,7 +21,7 @@ No account needed: `cop start` gets its own key, and every call is judged in Aud
 
 Your model key never leaves your machine.
 
-![How Cop checks a call: your agent calls the Cop relay on your machine; the relay sends the call to your model provider with your key, and the request and answer to Agent Cop with your cop- key only; Agent Cop sends back its verdict.](docs/architecture.svg)
+![How Cop checks a call: your agent calls the Cop relay on your machine; the relay sends the call to your model provider with your key, and the request and answer to Agent Cop with your cop- key only; Agent Cop sends back its verdict.](https://raw.githubusercontent.com/agent-cop/cop/main/docs/architecture.svg)
 
 ## Quick setup: one prompt
 
@@ -29,8 +31,7 @@ Paste this to Claude Code or Codex. It sets Cop up for your agent and tells you 
 Set up Cop for my AI agent: https://github.com/agent-cop/cop
 Before each step, tell me in one short sentence what you are doing and why.
 
-1. Install Cop: pipx install git+https://github.com/agent-cop/cop.git
-   (no pipx: pip install git+https://github.com/agent-cop/cop.git).
+1. Install Cop: pipx install agent-cop-relay (no pipx: pip install agent-cop-relay).
 2. Find where my agent sets its model provider's base URL, and tell me which provider it uses.
 3. Start Cop: cop start (if cop is not found: python -m cop start, with the Python that has Cop; on Windows, if python
    opens the Microsoft Store: py -m cop start). It runs in the background, starts again if it stops, and starts with my
@@ -46,11 +47,11 @@ Before each step, tell me in one short sentence what you are doing and why.
 Or by hand:
 
 ```bash
-pipx install git+https://github.com/agent-cop/cop.git
+pipx install agent-cop-relay
 cop start
 ```
 
-No pipx? `pip install git+https://github.com/agent-cop/cop.git` works too; if `cop` is then not found (pip on Windows), run `python -m cop start` (`py -m cop start` if `python` opens the Microsoft Store). Cop gets its own key, no account needed; with an Agent Cop account, set `COP_KEY` to its `cop-` key first. Then point your agent at `http://127.0.0.1:4141/v1` (Anthropic SDKs: `http://127.0.0.1:4141`). Open `http://127.0.0.1:4141`: it is Agent Cop's console, on your agent (its background check, risks, tools, behaviour and logbook), opened with Cop's key, no account needed.
+No pipx? `pip install agent-cop-relay` works too; if `cop` is then not found (pip on Windows), run `python -m cop start` (`py -m cop start` if `python` opens the Microsoft Store). Cop gets its own key, no account needed; with an Agent Cop account, set `COP_KEY` to its `cop-` key first. Then point your agent at `http://127.0.0.1:4141/v1` (Anthropic SDKs: `http://127.0.0.1:4141`). Open `http://127.0.0.1:4141`: it is Agent Cop's console, on your agent (its background check, risks, tools, behaviour and logbook), opened with Cop's key, no account needed.
 
 Cop runs in the background, starts again within seconds if it stops, and starts with your session (no admin rights needed), so your agent never loses its model because Cop stopped. `cop stop` stops it and removes that; `cop up` runs it in a terminal instead.
 
