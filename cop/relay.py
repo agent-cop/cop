@@ -155,6 +155,8 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                 d = j.json()
                 out = d.get("response") or answer
                 entry.update(judged=True, rules=d.get("rules", []), actions=d.get("actions", []), mode=d.get("mode"))
+                if d.get("pending"):                       # 0.6.2: rules Agent Cop's second check is still reading
+                    entry["pending"] = d["pending"]
                 state["reached"] = True
                 out = await go_on(fmt, sent, d, out, url, headers, request.headers.get("user-agent", ""), entry)
             elif j.status_code in (413, 429):              # over a limit: calls go through unchecked for a while
@@ -216,6 +218,8 @@ def create_app(settings: Settings | None = None, transport: httpx.AsyncBaseTrans
                 break
             out = _with_note(fmt, d.get("response") or answer, str(cont.get("note") or "")) if cont.get("note") else (d.get("response") or answer)
             entry.update(continued=tries, rules=entry["rules"] + d.get("rules", []), actions=entry["actions"] + d.get("actions", []))
+            if d.get("pending"):
+                entry["pending"] = entry.get("pending", []) + d["pending"]
         return out
 
     @app.post("/v1/chat/completions")

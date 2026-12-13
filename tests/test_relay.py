@@ -19,7 +19,7 @@ JUDGED = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "
 presends: list = []
 
 
-def run(judge_status=200, judge_down=False, stream=False, calls=1, include_usage=False):
+def run(judge_status=200, judge_down=False, stream=False, calls=1, include_usage=False, extra=None):
     seen = []
     presends.clear()
 
@@ -33,7 +33,8 @@ def run(judge_status=200, judge_down=False, stream=False, calls=1, include_usage
         if judge_down:
             raise httpx.ConnectError("down")
         return httpx.Response(judge_status, json={"response": JUDGED, "rules": [{"rule": "E01", "sev": "high", "why": "x"}],
-                                                  "actions": [{"tool": "run_shell", "verdict": "blk", "title": "Blocked: run shell"}]})
+                                                  "actions": [{"tool": "run_shell", "verdict": "blk", "title": "Blocked: run shell"}],
+                                                  **(extra or {})})
 
     s = relay.Settings(key="cop-test", url="https://judge.test", openai="https://provider.test/v1")
     app = relay.create_app(s, transport=httpx.MockTransport(handler))
@@ -316,3 +317,12 @@ def test_a_withheld_text_is_replaced_and_the_provider_asked_again():
     assert seen[0][0] == "provider.test" and trap not in json.dumps(seen[0][1]) and note in json.dumps(seen[0][1])
     assert again["choices"][0]["message"]["content"] == "Inbox sorted."
     assert all(h.get("x-cop-can") == "withhold" for host, _, h in seen if host == "judge.test")
+
+
+def test_rules_still_being_checked_are_kept_in_the_log():
+    """0.6.2: Agent Cop sends back, apart, the rules its second check is still reading; the log keeps them."""
+    pending = [{"rule": "A26", "sev": "high", "why": "Fetches an address it was handed."}]
+    r, log, seen = run(extra={"pending": pending})
+    assert log["calls"][0]["pending"] == pending and log["calls"][0]["rules"][0]["rule"] == "E01"
+    r, log, seen = run()
+    assert "pending" not in log["calls"][0]

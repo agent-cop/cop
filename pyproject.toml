@@ -1,6 +1,6 @@
 [project]
 name = "agent-cop-relay"
-version = "0.6.1"
+version = "0.6.2"
 description = "Open-source proxy that checks every LLM call and tool call your AI agent makes for prompt injection, risky actions and data leaks."
 readme = "README.md"
 authors = [{ name = "Agent Cop", email = "noreply@agent-cop.com" }]

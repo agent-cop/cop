@@ -78,7 +78,7 @@ Run your workflow, then open `http://127.0.0.1:4141`: every model call, tool cal
 |---|---|
 | **Your provider** | Your agent's call, with your key, straight from your machine. |
 | **Agent Cop** | The request and your provider's answer, with your `cop-` key only. The request goes out as it goes to your provider, so Agent Cop's checks start early (0.5.0). When something your agent read carries orders, the relay replaces it with Agent Cop's note and asks your provider again, so your agent carries on without it (0.6.0). Agent Cop runs its rules, keeps what it receives to improve them, and says what to do. |
-| **Your machine** | Your provider key, and a log of every call (`~/.cop/log.jsonl`). |
+| **Your machine** | Your provider key, and a log of every call (`~/.cop/log.jsonl`): the rules that fired, and those Agent Cop is still checking (0.6.2). |
 
 If Agent Cop can't be reached, calls go through unchecked and the console says so. An action already held for your decision stays locked if the answer is lost on the way.
 

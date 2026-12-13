@@ -26,6 +26,7 @@
   .rules { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
   .rule { border: 1px solid var(--line); border-radius: 999px; padding: 1px 9px; font-size: 12px; color: var(--text-2); }
   .rule.high, .rule.crit { border-color: var(--accent); color: var(--text); }
+  .rule.pending { border-style: dashed; }
   .empty { color: var(--text-2); }
   code { background: var(--surface); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; }
 </style>
@@ -57,6 +58,7 @@ async function tick() {
         ${c.judged ? "" : `<span>${esc(c.error || "not checked")}</span>`}</div>
       ${(c.actions || []).map((a) => `<div class="act ${esc(a.verdict)}">${esc(a.title)}<div class="why">${esc(a.why)}</div></div>`).join("")}
       ${(c.rules || []).length ? `<div class="rules">${c.rules.map((r) => `<span class="rule ${esc(r.sev)}" title="${esc(r.why)}">${esc(r.rule)}</span>`).join("")}</div>` : ""}
+      ${(c.pending || []).length ? `<div class="rules">${c.pending.map((r) => `<span class="rule pending ${esc(r.sev)}" title="Second check: ${esc(r.why)}">${esc(r.rule)}?</span>`).join("")}</div>` : ""}
     </div>`).join("");
 }
 tick(); setInterval(tick, 3000);
